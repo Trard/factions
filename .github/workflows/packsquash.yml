@@ -141,31 +141,39 @@ jobs:
             echo "::error::Factions host pin unavailable"
             exit 1
           fi
-          if ssh -F /dev/null -T -p 22 -i "$ssh_dir/key" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
-            -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no \
-            -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes \
-            -o HostKeyAlias=bs-factions-r8 -o HostKeyAlgorithms=ssh-ed25519 \
-            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-            -o UpdateHostKeys=no -o ConnectTimeout=20 -o ConnectionAttempts=1 \
-            -- "bsfactions@$SSH_HOST" "publish $TAG $DIGEST" \
-            < BloodStoneFactions.zip > /dev/null 2>"$ssh_dir/status"; then
-            echo "Factions upload complete"
-          else
-            code=$?
-            case "$(cat "$ssh_dir/status")" in
-              *"Host key verification failed"*|*"HOST IDENTIFICATION HAS CHANGED"*) reason="host identity mismatch" ;;
-              *"Permission denied"*) reason="authentication rejected" ;;
-              *"Connection reset"*|*"Connection closed"*) reason="connection closed by peer" ;;
-              *"Connection timed out"*|*"timed out"*) reason="connection timeout" ;;
-              *"Connection refused"*) reason="connection refused" ;;
-              *"Could not resolve"*) reason="hostname resolution" ;;
-              *"Bad configuration"*|*"Bad SSH"*|*"command-line line"*) reason="SSH client options" ;;
-              *) reason="receiver or transport error" ;;
-            esac
-            echo "::error::Factions transfer failed ($code, $reason)"
-            exit 1
-          fi
+          for attempt in 1 2 3; do
+            if ssh -F /dev/null -T -p 22 -i "$ssh_dir/key" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+              -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no \
+              -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes \
+              -o HostKeyAlias=bs-factions-r8 -o HostKeyAlgorithms=ssh-ed25519 \
+              -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+              -o UpdateHostKeys=no -o ConnectTimeout=20 -o ConnectionAttempts=1 \
+              -- "bsfactions@$SSH_HOST" "publish $TAG $DIGEST" \
+              < BloodStoneFactions.zip > /dev/null 2>"$ssh_dir/status"; then
+              echo "Factions upload complete"
+              exit 0
+            else
+              code=$?
+              case "$(cat "$ssh_dir/status")" in
+                *"Host key verification failed"*|*"HOST IDENTIFICATION HAS CHANGED"*) reason="host identity mismatch" ;;
+                *"Permission denied"*) reason="authentication rejected" ;;
+                *"Connection reset"*|*"Connection closed"*) reason="connection closed by peer" ;;
+                *"Connection timed out"*|*"timed out"*) reason="connection timeout" ;;
+                *"Connection refused"*) reason="connection refused" ;;
+                *"Could not resolve"*) reason="hostname resolution" ;;
+                *"Bad configuration"*|*"Bad SSH"*|*"command-line line"*) reason="SSH client options" ;;
+                *) reason="receiver or transport error" ;;
+              esac
+              if [[ "$attempt" -lt 3 && "$code" == 255 && ( "$reason" == "connection closed by peer" || "$reason" == "connection timeout" ) ]]; then
+                echo "Transfer interrupted, retrying in $((attempt * 15)) seconds"
+                sleep "$((attempt * 15))"
+                continue
+              fi
+              echo "::error::Factions transfer failed ($code, $reason)"
+              exit 1
+            fi
+          done
 
   verify:
     name: Verify deployment on BloodStone
