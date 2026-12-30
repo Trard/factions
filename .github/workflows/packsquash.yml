@@ -1,28 +1,92 @@
-# This is a basic workflow to help you get started with Actions
-
 name: Optimize resource pack
+
 on:
   push:
     tags:
-      - '**'
+      - 'v*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factions-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   packsquash:
     name: Optimize resource pack
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
+      - name: Validate release tag
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]{1,8}(\.[0-9]{1,8}){1,3}$ ]]'
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # A non-shallow repository clone is required
-      - name: Run PackSquash
-        uses: ComunidadAylas/PackSquash-action@v4
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ComunidadAylas/PackSquash-action@v4
         with:
           packsquash_version: latest
+          artifact_name: Optimized pack
           options: |
             pack_directory = '.'
             output_file_path = 'BloodStoneFactions.zip'
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+
+  publish:
+    name: Publish release
+    needs: packsquash
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      digest: ${{ steps.release.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@v8
         with:
-          files: BloodStoneFactions.zip
-          token: ${{ secrets.CUSTOM_GITHUB_TOKEN }}
+          name: Optimized pack
+      - name: Publish checked ZIP
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          file=BloodStoneFactions.zip
+          unzip -tq "$file"
+          unzip -p "$file" pack.mcmeta | jq -e '.pack | type == "object"' >/dev/null
+          digest=$(sha256sum "$file" | cut -d' ' -f1)
+          if gh api "repos/$GH_REPO/releases/tags/$GITHUB_REF_NAME" > release.json 2>/dev/null; then
+            jq -e --arg hash "sha256:$digest" '
+              .draft == false and .prerelease == false and any(.assets[]; .name == "BloodStoneFactions.zip" and .digest == $hash)
+            ' release.json >/dev/null
+          else
+            gh release create "$GITHUB_REF_NAME" "$file" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify deployment on BloodStone
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 8
+    steps:
+      - name: Compare public ZIP with the release
+        env:
+          EXPECTED: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          url=https://packs.bloodstone.gg/BloodStoneFactions.zip
+          for attempt in {1..15}; do
+            if curl -fsS --max-time 12 --max-filesize 33554432 -o live.zip "$url" &&
+               echo "$EXPECTED  live.zip" | sha256sum --check --status; then
+              echo "Deployed $GITHUB_REF_NAME with SHA-256 $EXPECTED"
+              exit 0
+            fi
+            echo "Waiting for $GITHUB_REF_NAME (attempt $attempt/15)"
+            sleep 15
+          done
+          echo "::error::Public ZIP does not match $GITHUB_REF_NAME"
+          exit 1
