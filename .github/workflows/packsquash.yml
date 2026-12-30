@@ -133,7 +133,15 @@ jobs:
           printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
           unset SSH_KEY KNOWN_HOSTS
-          if ! ssh -F /dev/null -T -p 22 -i "$ssh_dir/key" \
+          if ! ssh-keygen -y -P '' -f "$ssh_dir/key" >/dev/null 2>&1; then
+            echo "::error::Factions signing key unavailable"
+            exit 1
+          fi
+          if ! ssh-keygen -F bs-factions-r8 -f "$ssh_dir/known_hosts" >/dev/null 2>&1; then
+            echo "::error::Factions host pin unavailable"
+            exit 1
+          fi
+          if ssh -F /dev/null -T -p 22 -i "$ssh_dir/key" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
             -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no \
             -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes \
@@ -141,8 +149,21 @@ jobs:
             -o UserKnownHostsFile="$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
             -o UpdateHostKeys=no -o ConnectTimeout=20 -o ConnectionAttempts=1 \
             -- "bsfactions@$SSH_HOST" "publish $TAG $DIGEST" \
-            < BloodStoneFactions.zip > /dev/null 2>&1; then
-            echo "::error::Factions SSH transfer failed"
+            < BloodStoneFactions.zip > /dev/null 2>"$ssh_dir/status"; then
+            echo "Factions upload complete"
+          else
+            code=$?
+            case "$(cat "$ssh_dir/status")" in
+              *"Host key verification failed"*|*"HOST IDENTIFICATION HAS CHANGED"*) reason="host identity mismatch" ;;
+              *"Permission denied"*) reason="authentication rejected" ;;
+              *"Connection reset"*|*"Connection closed"*) reason="connection closed by peer" ;;
+              *"Connection timed out"*|*"timed out"*) reason="connection timeout" ;;
+              *"Connection refused"*) reason="connection refused" ;;
+              *"Could not resolve"*) reason="hostname resolution" ;;
+              *"Bad configuration"*|*"Bad SSH"*|*"command-line line"*) reason="SSH client options" ;;
+              *) reason="receiver or transport error" ;;
+            esac
+            echo "::error::Factions transfer failed ($code, $reason)"
             exit 1
           fi
 
